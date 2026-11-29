@@ -284,6 +284,8 @@ void kernel_main(BOOT_INFO *boot_info)
 
     usb_driver_init();
 
+    //for(;;) __asm__ __volatile__("hlt");
+
     net_init();
 
     // 17. Regista o Driver do Sistema de Ficheiros FAT32 no catálogo do VFS
@@ -303,8 +305,6 @@ void kernel_main(BOOT_INFO *boot_info)
             __asm__ __volatile__("hlt");
         }
     }
-
-    for(;;);
 
     kprintf("[BOOT] Montando a partição de boot como raiz do VFS...\n");
     int status = vfs_mount(g_boot_partition_name, "/mnt/hd0", "fat32");

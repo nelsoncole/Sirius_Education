@@ -32,6 +32,6 @@ typedef unsigned long long uint64_t;
 typedef long int intptr_t;
 typedef unsigned long long uintptr_t;
 
-
+#define UINT64_MAX 18446744073709551615ULL
 
 #endif

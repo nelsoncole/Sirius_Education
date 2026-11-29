@@ -1,447 +1,237 @@
-
-/*
- * ============================================================================
- *        Project: Sirius_Education
- *       Filename: xhci.h
- *    Description: Estruturas principais e interfaces do controlador xHCI.
- *
- *         Author: Nelson Cole
- *   Created Date: 26/11/2026
- *
- *        License: MIT
- * ============================================================================
- */
-
 #ifndef _XHCI_H_
 #define _XHCI_H_
 
 #include <kernel/lib/stdint.h>
 #include <kernel/lib/stddef.h>
-
 #include <kernel/drivers/bus/pci/pci.h>
-#include <kernel/kernel/core/spinlock.h>
 
-#include <kernel/drivers/bus/usb/host/xhci/xhci_dma.h>
-#include <kernel/drivers/bus/usb/host/xhci/xhci_regs.h>
 
-/* ============================================================================
- * Configuration
- * ========================================================================== */
+/* Limites de recursos do controlador. */
+#define XHCI_MAX_CONTROLLERS       8
+#define XHCI_MAX_DEVS              16
+#define XHCI_RING_TRBS             256
+#define XHCI_CTX_BYTES             2048
+#define XHCI_DMA_ALLOCATION_MAX    1024
+#define XHCI_EV_PENDING_MAX        16
 
-#define XHCI_MAX_SLOTS             256
-#define XHCI_MAX_PORTS             255
-#define XHCI_MAX_ENDPOINTS         31
-#define XHCI_MAX_INTERRUPTERS      2048
+/* Identificadores dos endpoints definidos pelo xHCI. */
+#define XHCI_EP_CONTROL            4
+#define XHCI_EP_BULK_OUT           2
+#define XHCI_EP_BULK_IN            6
+#define XHCI_EP_INTR_OUT           3
+#define XHCI_EP_INTR_IN            7
+#define XHCI_EP_ISOCH_OUT          1
+#define XHCI_EP_ISOCH_IN           5
 
-#define XHCI_MAX_DEVICES           256
+/* Registo MFINDEX na área de runtime. */
+#define XHCI_RT_MFINDEX            0x00
 
-#define XHCI_TRANSFER_TIMEOUT      10000000
+/* Limites e tempos usados nas transferências isócronas. */
+#define XHCI_ISOC_MAX_STREAM_PKTS  32u
+#define XHCI_ISOC_PKT_TIMEOUT_MS   20u
 
-/* ============================================================================
- * Controller Capabilities
- * ========================================================================== */
+/*
+ * TRB de 16 bytes.
+ * Cada campo representa um DWORD do TRB.
+ */
+typedef struct xhci_trb {
+    uint32_t param;
+    uint32_t status;
+    uint32_t control;
+    uint32_t flags;
+} __attribute__((packed)) xhci_trb_t;
 
-typedef struct
-{
-    uint16_t version;
+/* Entrada da tabela Event Ring Segment Table. */
+typedef struct xhci_erst_entry {
+    uint32_t addr_lo;
+    uint32_t addr_hi;
+    uint32_t size;
+    uint32_t reserved;
+} __attribute__((packed)) xhci_erst_entry_t;
 
-    uint8_t cap_length;
-    uint8_t max_slots;
-    uint8_t max_ports;
+/* Registo de uma alocação de memória DMA. */
+typedef struct {
+    uint64_t phys;
+    void *virt;
+    void *allocation;
+    size_t allocation_size;
+    size_t size;
+    int used;
+} xhci_dma_allocation_t;
 
-    uint16_t max_interrupters;
-
-    uint32_t dboff;
-    uint32_t rtsoff;
-
-    uint32_t hcsparams1;
-    uint32_t hcsparams2;
-    uint32_t hcsparams3;
-
-    uint32_t hccparams1;
-    uint32_t hccparams2;
-
-    uint32_t pagesize;
-
-    uint16_t scratchpad_count;
-
-    uint8_t context_size;
-    uint8_t address_64bit;
-} xhci_caps_t;
-
-/* ============================================================================
- * Generic Ring
- * ========================================================================== */
-
-typedef struct
-{
-    xhci_dma_t dma;
-
-    volatile xhci_trb_t *trbs;
-
-    uint16_t enqueue;
-
-    uint8_t cycle;
-
-    uint8_t initialized;
-} xhci_ring_t;
-
-/* ============================================================================
- * Event Ring
- * ========================================================================== */
-
-typedef struct
-{
-    xhci_dma_t ring_dma;
-    xhci_dma_t erst_dma;
-
-    volatile xhci_trb_t *trbs;
-
-    uint16_t dequeue;
-
-    uint8_t cycle;
-
-    uint16_t size;
-
-    uint8_t initialized;
-} xhci_event_ring_t;
-
-/* ============================================================================
- * Device Context Management
- * ========================================================================== */
-
-typedef struct
-{
-    xhci_dma_t dma;
-
-    volatile uint32_t *entries;
-
-    uint16_t max_slots;
-
-    uint8_t initialized;
-} xhci_dcbaa_t;
-
-typedef struct
-{
-    xhci_dma_t input_dma;
-    xhci_dma_t device_dma;
-
+/* Estado de um dispositivo USB associado ao controlador. */
+typedef struct {
+    int in_use;
+    uint8_t usb_addr;
     uint8_t slot_id;
+    int port;
+    uint8_t root_port;
+    uint32_t route_string;
+    int speed;
 
-    uint8_t initialized;
-} xhci_device_context_t;
+    uint64_t dev_ctx_phys;
+    uint64_t input_ctx_phys;
 
-/* ============================================================================
- * Scratchpad Management
- * ========================================================================== */
+    uint64_t ep_ring_phys[32];
+    xhci_trb_t *ep_ring[32];
 
-typedef struct
-{
-    xhci_dma_t array_dma;
+    uint16_t ep_max_packet[32];
+    uint8_t ep_type[32];
+    int ep_cycle[32];
+    int ep_idx[32];
+    int ep_configured[32];
 
-    xhci_dma_t *buffers;
+    uint64_t ep_buf_phys[32];
+    uint16_t ep_armed_len[32];
+    uint8_t ep_armed[32];
+} xhci_dev_t;
 
-    uint16_t count;
+/*
+ * Estado do controlador xHCI.
+ * As estruturas e os buffers referenciados pelo hardware são alocados
+ * através do gestor DMA; os restantes campos são usados pelo kernel.
+ */
+typedef struct xhci_controller {
+    int in_use;
+    int initialized;
 
-    uint8_t initialized;
-} xhci_scratchpad_t;
-
-/* ============================================================================
- * Device Information
- * ========================================================================== */
-
-typedef struct
-{
-    uint8_t connected;
-    uint8_t enabled;
-    uint8_t addressed;
-
-    uint8_t slot_id;
-    uint8_t port_id;
-    uint8_t speed;
-
-    uint8_t root_hub_port;
-
-    uint16_t vendor_id;
-    uint16_t product_id;
-
-    uint8_t device_class;
-    uint8_t device_subclass;
-    uint8_t device_protocol;
-
-    uint8_t configuration_value;
-
-    uint8_t endpoint_count;
-
-    uint16_t max_packet_size;
-
-    xhci_ring_t ep0_ring;
-
-    xhci_device_context_t context;
-} xhci_device_t;
-
-/* ============================================================================
- * Command Synchronization
- * ========================================================================== */
-
-typedef struct
-{
-    volatile uint32_t busy;
-    volatile uint32_t completed;
-    volatile uint32_t faulted;
-
-    volatile uint64_t expected_trb;
-    volatile uint64_t completed_trb;
-
-    volatile uint32_t residual;
-
-    volatile uint8_t completion_code;
-    volatile uint8_t slot_id;
-} xhci_command_state_t;
-
-
-/* ============================================================================
- * Device Management
- * Estrutura do pedido SETUP
- * ========================================================================== */
-
-typedef struct __attribute__((packed))
-{
-    uint8_t request_type;
-    uint8_t request;
-    uint16_t value;
-    uint16_t index;
-    uint16_t length;
-} xhci_setup_packet_t;
-
-/* ============================================================================
- * Controller Structure
- * ========================================================================== */
-
-typedef struct
-{
     pci_device_t *pci;
+    uint8_t pci_bus;
+    uint8_t pci_dev;
+    uint8_t pci_func;
+    uint8_t irq_line;
 
-    uintptr_t mmio_phys;
+    volatile uint32_t irq_count;
+    volatile uint32_t irq_events;
+    volatile uint32_t irq_pcd;
+    volatile int port_change_pending;
 
     volatile uint8_t *mmio;
-    volatile uint8_t *op;
-    volatile uint8_t *runtime;
-    volatile uint8_t *doorbells;
+    volatile uint8_t *cap_regs;
+    volatile uint32_t *op_regs;
+    volatile uint32_t *rt_regs;
+    volatile uint32_t *db_regs;
 
-    xhci_caps_t caps;
+    uint64_t mmio_phys;
+    uint32_t op_offset;
+    uint32_t rt_offset;
+    uint32_t db_offset;
 
-    xhci_dma_t dcbaa;
+    int num_ports;
+    int num_slots;
+    int max_scratchpads;
+    int context_size;
+    int port_count;
+    int has_64bit;
 
-    xhci_ring_t command_ring;
+    uint64_t *dcbaa;
+    uint64_t *scratchpad_arr;
+    xhci_trb_t *cmd_ring;
+    xhci_trb_t *event_ring;
+    xhci_erst_entry_t *erst;
 
-    xhci_event_ring_t event_ring;
+    uint64_t dcbaa_phys;
+    uint64_t cmd_ring_phys;
+    uint64_t event_ring_phys;
+    uint64_t erst_phys;
 
-    xhci_scratchpad_t scratchpads;
+    int cmd_ring_cycle;
+    int cmd_ring_idx;
+    int event_ring_cycle;
+    int event_ring_idx;
 
-    xhci_command_state_t command;
+    xhci_trb_t ev_pending[XHCI_EV_PENDING_MAX];
+    int ev_pending_count;
 
-    volatile uint32_t transfer_busy;
-    volatile uint32_t transfer_completed;
-    volatile uint32_t transfer_faulted;
+    xhci_dma_allocation_t dma_allocations[XHCI_DMA_ALLOCATION_MAX];
 
-    volatile uint64_t transfer_expected_trb;
-    volatile uint64_t transfer_completed_trb;
+    uint32_t isoc_pkts_submitted;
+    uint32_t isoc_pkts_completed;
+    uint32_t isoc_overruns;
+    uint32_t isoc_underruns;
+    uint32_t isoc_timeouts;
+    uint32_t last_stream_frames;
+    int isoc_clock_live;
 
-    volatile uint32_t transfer_residual;
-
-    volatile uint8_t transfer_completion_code;
-    volatile uint8_t transfer_slot_id;
-    volatile uint8_t transfer_endpoint_id;
-
-    /* Bitset: cada bit representa uma porta com evento pendente. */
-    volatile uint32_t port_change_pending[8];
-
-    xhci_device_t devices[XHCI_MAX_DEVICES];
-
-    uint16_t device_count;
-
-    uint8_t initialized;
-
-    uint8_t running;
-
-    spinlock_t lock;
-
+    xhci_dev_t xdevs[XHCI_MAX_DEVS];
 } xhci_controller_t;
 
+/* Identificador usado para selecionar uma instância do controlador. */
+typedef uint8_t xhci_controller_id_t;
+#define XHCI_CONTROLLER_INVALID    0xFFu
 
-/* ============================================================================
- * Global Controller
- * ========================================================================== */
-
-extern xhci_controller_t g_xhci_controller;
-
-/* ============================================================================
- * Controller Initialization
- * ========================================================================== */
-
+/* Inicialização e identificação do controlador. */
 int xhci_init(pci_device_t *dev);
+int xhci_get_controller_id(pci_device_t *dev);
 
-/* ============================================================================
- * DMA
- * ========================================================================== */
+/* Operações sobre as portas USB. */
+int xhci_get_port_count(xhci_controller_id_t controller_id);
+int xhci_get_max_ports(xhci_controller_id_t controller_id);
+int xhci_port_has_device(xhci_controller_id_t controller_id, int port);
+int xhci_port_speed(xhci_controller_id_t controller_id, int port);
+int xhci_reset_port(xhci_controller_id_t controller_id, int port);
+int xhci_warm_reset_port(xhci_controller_id_t controller_id, int port);
 
-int xhci_dma_alloc(xhci_dma_t *dma, size_t size);
+/* Endereçamento e configuração inicial dos dispositivos. */
+int xhci_address_device(xhci_controller_id_t controller_id, uint8_t usb_addr,
+                        int port, int speed, uint8_t max_packet0);
+int xhci_address_device_ex(xhci_controller_id_t controller_id, uint8_t usb_addr,
+                           int port, int speed, uint8_t max_packet0,
+                           uint8_t *assigned_addr_out, uint8_t *slot_id_out);
+int xhci_update_max_packet0(xhci_controller_id_t controller_id,
+                            uint8_t dev_addr, uint16_t max_packet0);
 
-/* ============================================================================
- * Command Ring
- * ========================================================================== */
+/* Transferências USB de controlo, bulk, interrupção e isócronas. */
+int xhci_control_transfer(xhci_controller_id_t controller_id, uint8_t dev_addr,
+                          int low_speed, const void *setup, void *data,
+                          uint16_t data_len, uint8_t max_packet0);
+int xhci_bulk_transfer(xhci_controller_id_t controller_id, uint8_t dev_addr,
+                       uint8_t endpoint, void *data, uint32_t len, int in,
+                       uint16_t max_packet);
+int xhci_interrupt_transfer(xhci_controller_id_t controller_id, uint8_t dev_addr,
+                            uint8_t endpoint, int low_speed,
+                            uint16_t max_packet, void *data, uint16_t len,
+                            int *toggle_io);
+int xhci_isochronous_transfer(xhci_controller_id_t controller_id, uint8_t dev_addr,
+                              uint8_t endpoint, int low_speed,
+                              uint16_t max_packet, void *data, uint32_t len,
+                              int is_in);
+int xhci_isochronous_transfer_ex(xhci_controller_id_t controller_id,
+                                 uint8_t dev_addr, uint8_t endpoint,
+                                 uint16_t max_packet, void *data, uint32_t len,
+                                 uint32_t num_tds, uint32_t *transferred);
+int xhci_isoc_stream(xhci_controller_id_t controller_id, uint8_t dev_addr,
+                     uint8_t endpoint, uint16_t max_packet, void *data,
+                     uint32_t len, uint32_t packet_bytes, uint32_t *frames_out);
 
-int xhci_ring_init(xhci_controller_t *xhci);
+/* Gestão dos endpoints e dos slots dos dispositivos. */
+int xhci_configure_endpoint(xhci_controller_id_t controller_id, uint8_t usb_addr,
+                            uint8_t endpoint, uint16_t max_packet, int ep_type);
+int xhci_disable_slot(xhci_controller_id_t controller_id, uint8_t slot_id);
+int xhci_free_device(xhci_controller_id_t controller_id, uint8_t usb_addr);
+int xhci_active_slot_count(xhci_controller_id_t controller_id);
+int xhci_stop_endpoint(xhci_controller_id_t controller_id, uint8_t slot_id,
+                       uint8_t ep_id);
 
-int xhci_command_submit(
-    xhci_controller_t *xhci,
-    const xhci_trb_t *command,
-    uint32_t timeout,
-    uint8_t *slot_id,
-    uint8_t *completion_code
-);
+/* Consulta e processamento de eventos e interrupções. */
+int xhci_poll_event(xhci_controller_id_t controller_id, void *event_trb_out);
+int xhci_handle_events(xhci_controller_id_t controller_id);
+int xhci_take_port_change(xhci_controller_id_t controller_id);
+uint32_t xhci_irq_taken(xhci_controller_id_t controller_id);
+uint32_t xhci_irq_port_changes(xhci_controller_id_t controller_id);
+int xhci_irq_line_number(xhci_controller_id_t controller_id);
 
-/* ============================================================================
- * Event Ring
- * ========================================================================== */
+/* Gestão de energia das portas e do controlador. */
+int xhci_suspend_port(xhci_controller_id_t controller_id, int port);
+int xhci_resume_port(xhci_controller_id_t controller_id, int port);
+int xhci_suspend(xhci_controller_id_t controller_id);
+int xhci_resume(xhci_controller_id_t controller_id);
 
-int xhci_event_ring_init(xhci_controller_t *xhci);
-
-void xhci_process_events(xhci_controller_t *xhci);
-
-void xhci_interrupt_handler(void);
-
-/* ============================================================================
- * Ports
- * ========================================================================== */
-
-void xhci_scan_ports(xhci_controller_t *xhci);
-void xhci_process_port_changes(xhci_controller_t *xhci);
-
-int xhci_reset_port(
-    xhci_controller_t *xhci,
-    uint8_t port_id
-);
-
-/* ============================================================================
- * Contexts
- * ========================================================================== */
-int xhci_context_init(xhci_controller_t *x);
-
-int xhci_context_alloc(
-    xhci_controller_t *x,
-    xhci_device_t *device,
-    uint8_t slot_id
-);
-
-int xhci_context_prepare_address(
-    xhci_controller_t *x,
-    xhci_device_t *device,
-    uint8_t port_id,
-    uint8_t speed,
-    uint16_t ep0_max_packet,
-    uint64_t ep0_ring_phys
-);
-
-uint64_t xhci_context_get_input_phys(xhci_device_t *device);
-
-void xhci_context_destroy(
-    xhci_controller_t *x,
-    xhci_device_t *device
-);
-
-
-/* ============================================================================
- * Commands
- * ========================================================================== */
-
-int xhci_enable_slot(
-    xhci_controller_t *xhci,
-    uint8_t *slot_id
-);
-
-int xhci_disable_slot(
-    xhci_controller_t *xhci,
-    uint8_t slot_id
-);
-
-int xhci_address_device(
-    xhci_controller_t *xhci,
-    uint8_t slot_id,
-    uint64_t input_context,
-    uint8_t block_set_address
-);
-
-int xhci_configure_endpoint(
-    xhci_controller_t *x,
-    uint8_t slot_id,
-    uint64_t input_context,
-    uint8_t deconfigure
-);
-
-int xhci_evaluate_context(
-    xhci_controller_t *x,
-    uint8_t slot_id,
-    uint64_t input_context
-);
-
-/* ============================================================================
- * Transfers
- * ========================================================================== */
-
-int xhci_transfer_ring_init(
-    xhci_controller_t *x,
-    xhci_ring_t *ring
-);
-
-int xhci_control_transfer(
-    xhci_controller_t *x,
-    xhci_device_t *device,
-    const xhci_setup_packet_t *setup,
-    xhci_dma_t *buffer,
-    uint32_t length,
-    uint8_t direction_in,
-    uint32_t *actual_length
-);
-
-int xhci_bulk_transfer(
-    xhci_controller_t *x,
-    xhci_device_t *device,
-    xhci_ring_t *ring,
-    uint8_t endpoint_id,
-    xhci_dma_t *buffer,
-    uint32_t length,
-    uint32_t *actual_length
-);
-
-int xhci_interrupt_transfer(
-    xhci_controller_t *x,
-    xhci_device_t *device,
-    xhci_ring_t *ring,
-    uint8_t endpoint_id,
-    xhci_dma_t *buffer,
-    uint32_t length,
-    uint32_t *actual_length
-);
-
-/* ============================================================================
- * Device Management
- * ========================================================================== */
-int xhci_enumerate_device(
-    xhci_controller_t *x,
-    uint8_t port_id,
-    uint8_t speed
-);
-
-void xhci_device_disconnect(
-    xhci_controller_t *x,
-    uint8_t slot_id
-);
-
-
-
-#define XHCI_TRB_TYPE_NOOP_COMMAND 23
-int xhci_test_dma(xhci_controller_t *x);
+/* Estatísticas das transferências isócronas. */
+uint32_t xhci_isoc_last_frames(xhci_controller_id_t controller_id);
+int xhci_isoc_clock_live(xhci_controller_id_t controller_id);
+void xhci_isoc_stats(xhci_controller_id_t controller_id, uint32_t *submitted,
+                     uint32_t *completed, uint32_t *overruns,
+                     uint32_t *underruns, uint32_t *timeouts);
 
 #endif

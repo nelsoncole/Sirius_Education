@@ -100,15 +100,10 @@ C_OBJ := \
 	$(BUILD_DIR)/block.o \
 	$(BUILD_DIR)/partitions.o \
 	$(BUILD_DIR)/usb.o \
-	$(BUILD_DIR)/xhci_dma.o \
-	$(BUILD_DIR)/xhci_ring.o \
-	$(BUILD_DIR)/xhci_event.o \
-	$(BUILD_DIR)/xhci_port.o \
 	$(BUILD_DIR)/xhci.o \
-	$(BUILD_DIR)/xhci_command.o \
-	$(BUILD_DIR)/xhci_context.o \
-	$(BUILD_DIR)/xhci_transfer.o \
-	$(BUILD_DIR)/xhci_device.o \
+	$(BUILD_DIR)/xhci_dma.o \
+	$(BUILD_DIR)/xhci_usb.o \
+	$(BUILD_DIR)/usb_core.o \
 	$(BUILD_DIR)/usb_enum.o \
 	$(BUILD_DIR)/usb_hub.o \
 	$(BUILD_DIR)/usb_storage.o \
@@ -292,31 +287,16 @@ $(BUILD_DIR)/pci.o: $(DRIVERS_DIR)/bus/pci/pci.c | $(BUILD_DIR)
 $(BUILD_DIR)/usb.o: $(DRIVERS_DIR)/bus/usb/usb.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/xhci_dma.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_dma.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/xhci_ring.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_ring.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/xhci_event.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_event.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/xhci_port.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_port.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
 $(BUILD_DIR)/xhci.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/xhci_command.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_command.c | $(BUILD_DIR)
+$(BUILD_DIR)/xhci_dma.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_dma.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/xhci_context.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_context.c | $(BUILD_DIR)
+$(BUILD_DIR)/xhci_usb.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_usb.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/xhci_transfer.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_transfer.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/xhci_device.o: $(DRIVERS_DIR)/bus/usb/host/xhci/xhci_device.c | $(BUILD_DIR)
+$(BUILD_DIR)/usb_core.o: $(DRIVERS_DIR)/bus/usb/core/usb_core.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/usb_enum.o: $(DRIVERS_DIR)/bus/usb/core/usb_enum.c | $(BUILD_DIR)
