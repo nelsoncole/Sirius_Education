@@ -9,7 +9,7 @@
  *   Created Date: 31/08/2026
  * 
  *    Modified By: Nelson Cole
- *  Modified Date: 31/08/2026
+ *  Modified Date: 30/11/2026
  * 
  *        License: MIT
  * ============================================================================
@@ -19,54 +19,154 @@
 #define _ACPI_H_
 
 #include <kernel/boot_info.h>
+#include <kernel/lib/stdint.h>
+#include <kernel/lib/stddef.h>
 
-/* ============================================================================
- * ASSINATURAS DAS TABELAS ACPI (PADRÃO INTEL/AMD)
- * ============================================================================
- * Cada macro define a string de 4 caracteres identificadora da tabela.
- * ============================================================================
- */
-#define ACPI_SIG_MADT   "APIC"      // Multiple APIC Description Table (LAPIC, IOAPIC, Cores)
-#define ACPI_SIG_FADT   "FACP"      // Fixed ACPI Description Table (Gestão de energia/Reset)
-#define ACPI_SIG_HPET   "HPET"      // High Precision Event Timer (Temporizador de alta precisão)
-#define ACPI_SIG_MCFG   "MCFG"      // PCI Express Memory Mapped Configuration (Barramento PCIe)
-#define ACPI_SIG_SSDT   "SSDT"      // Secondary System Description Table (Definições extras de ACPI)
-#define ACPI_SIG_SBST   "SBST"      // Smart Battery Specification Table (Controlo de baterias)
-#define ACPI_SIG_WAET   "WAET"      // Windows ACPI Emulated Devices Table (Otimizações de hypervisor)
+#define ACPI_SIG_MADT   "APIC"
+#define ACPI_SIG_FADT   "FACP"
+#define ACPI_SIG_HPET   "HPET"
+#define ACPI_SIG_MCFG   "MCFG"
+#define ACPI_SIG_DSDT   "DSDT"
+#define ACPI_SIG_SSDT   "SSDT"
+#define ACPI_SIG_SBST   "SBST"
+#define ACPI_SIG_WAET   "WAET"
 
+#define ACPI_MAX_TABLES       128
+#define ACPI_MAX_DEVICES      128
+#define ACPI_MAX_RESOURCES    32
 
-// Cabeçalho padrão presente em todas as tabelas SDT do ACPI
+#define ACPI_RESOURCE_MEMORY  0x01
+#define ACPI_RESOURCE_IO      0x02
+#define ACPI_RESOURCE_IRQ     0x03
+#define ACPI_RESOURCE_GPIO    0x04
+#define ACPI_RESOURCE_I2C     0x05
+
+#define ACPI_GPIO_INT_EDGE    0
+#define ACPI_GPIO_INT_LEVEL   1
+
+#define ACPI_GPIO_ACTIVE_HIGH 0
+#define ACPI_GPIO_ACTIVE_LOW  1
+
 typedef struct {
-    unsigned char signature[4];    // Assinatura identificadora da tabela (ex: "XSDT")
-    unsigned int  length;           // Tamanho total da tabela em bytes
-    unsigned char revision;         // Versão da especificação da tabela
-    unsigned char checksum;         // Validação matemática de integridade
-    unsigned char oem_id[6];        // ID do fabricante original
-    unsigned char oem_table_id[8];  // ID da tabela do fabricante
-    unsigned int  oem_revision;      // Versão do fabricante
-    unsigned int  creator_id;        // ID do utilitário de criação
-    unsigned int  creator_revision;  // Versão do utilitário de criação
+    unsigned char signature[4];
+    uint32_t length;
+    uint8_t revision;
+    uint8_t checksum;
+    unsigned char oem_id[6];
+    unsigned char oem_table_id[8];
+    uint32_t oem_revision;
+    uint32_t creator_id;
+    uint32_t creator_revision;
 } __attribute__((packed)) acpi_sdt_header_t;
 
-// Estrutura do RSDP v2 (Root System Description Pointer) de 64-bits
 typedef struct {
-    unsigned char signature[8];     // Assinatura "RSD PTR "
-    unsigned char checksum;
+    acpi_sdt_header_t header;
+    uint32_t local_apic_address;
+    uint32_t flags;
+} __attribute__((packed)) acpi_madt_t;
+
+typedef struct {
+    uint8_t type;
+    uint8_t length;
+} __attribute__((packed)) madt_entry_header_t;
+
+typedef struct {
+    madt_entry_header_t header;
+    uint8_t bus_source;
+    uint8_t irq_source;
+    uint32_t gsi_target;
+    uint16_t flags;
+} __attribute__((packed)) madt_int_override_t;
+
+typedef struct {
+    unsigned char signature[8];
+    uint8_t checksum;
     unsigned char oem_id[6];
-    unsigned char revision;
-    unsigned int  rsdt_address;     // Endereço antigo de 32 bits (ACPI 1.0)
-    unsigned int  length;           // Tamanho da estrutura estendida
-    unsigned long xsdt_address;     // Endereço físico de 64 bits da tabela XSDT
-    unsigned char extended_checksum;
-    unsigned char reserved[3];
+    uint8_t revision;
+    uint32_t rsdt_address;
+    uint32_t length;
+    uint64_t xsdt_address;
+    uint8_t extended_checksum;
+    uint8_t reserved[3];
 } __attribute__((packed)) acpi_rsdp_t;
 
-/* Protótipos Globais */
-void  acpi_init(BOOT_INFO *boot_info);
-void* acpi_find_table(const char *signature);
+typedef struct {
+    uint8_t type;
+    uint8_t length;
+} __attribute__((packed)) acpi_resource_header_t;
+
+typedef struct {
+    uint8_t type;
+    uint64_t base_address;
+    uint64_t length;
+    uint32_t flags;
+} acpi_resource_memory_t;
+
+typedef struct {
+    uint8_t type;
+    uint16_t address;
+    uint32_t speed;
+    uint8_t address_mode;
+} acpi_resource_i2c_t;
+
+typedef struct {
+    uint8_t type;
+    uint32_t pin;
+    uint8_t trigger;
+    uint8_t polarity;
+    uint8_t sharing;
+} acpi_resource_gpio_t;
+
+typedef struct {
+    uint8_t type;
+    uint32_t irq;
+    uint8_t trigger;
+    uint8_t polarity;
+    uint8_t sharing;
+} acpi_resource_irq_t;
+
+typedef struct {
+    uint8_t type;
+    union {
+        acpi_resource_memory_t memory;
+        acpi_resource_i2c_t i2c;
+        acpi_resource_gpio_t gpio;
+        acpi_resource_irq_t irq;
+    } data;
+} acpi_resource_t;
+
+typedef struct {
+    char name[5];
+    char hardware_id[16];
+    char compatible_id[16];
+    uint8_t status;
+    uint8_t resource_count;
+    acpi_resource_t resources[ACPI_MAX_RESOURCES];
+} acpi_device_t;
+
+void acpi_init(BOOT_INFO *boot_info);
+
+void *acpi_find_table(const char *signature);
+void *acpi_get_dsdt(void);
 
 unsigned int acpi_get_ioapic_irq(unsigned int isa_irq);
-
 unsigned int acpi_pm_read(void);
 
-#endif // _ACPI_H_
+int acpi_aml_init(void);
+int acpi_aml_parse_table(void *table);
+
+int acpi_get_device(const char *hardware_id, acpi_device_t *device);
+
+int acpi_get_i2c_resources(
+    const char *hardware_id,
+    acpi_resource_i2c_t *resources,
+    unsigned int max_resources
+);
+
+int acpi_get_gpio_resources(
+    const char *hardware_id,
+    acpi_resource_gpio_t *resources,
+    unsigned int max_resources
+);
+
+#endif

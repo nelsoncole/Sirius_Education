@@ -12,6 +12,7 @@
 #endif
 
 static xhci_controller_t xhci_controllers[XHCI_MAX_CONTROLLERS];
+static uint64_t xhci_intr_trb_phys[XHCI_MAX_CONTROLLERS][XHCI_MAX_DEVS][32];
 
 static xhci_controller_t *xhci_controller_get(uint8_t id)
 {
@@ -68,45 +69,62 @@ static void xhci_abort_init(xhci_controller_t *controller)
     memset(controller, 0, sizeof(*controller));
 }
 
-static inline uint32_t cap_rd32(xhci_controller_t *controller, uint32_t off) {
+static uint32_t cap_rd32(xhci_controller_t *controller, uint32_t off)
+{
     return *(volatile uint32_t *)(controller->cap_regs + off);
 }
-static inline uint8_t cap_rd8(xhci_controller_t *controller, uint32_t off) {
+
+static uint8_t cap_rd8(xhci_controller_t *controller, uint32_t off)
+{
     return *(volatile uint8_t *)(controller->cap_regs + off);
 }
-static inline uint16_t cap_rd16(xhci_controller_t *controller, uint32_t off) {
+
+static uint16_t cap_rd16(xhci_controller_t *controller, uint32_t off)
+{
     return *(volatile uint16_t *)(controller->cap_regs + off);
 }
-static inline uint32_t op_rd(xhci_controller_t *controller, uint32_t off) {
+
+static uint32_t op_rd(xhci_controller_t *controller, uint32_t off)
+{
     return controller->op_regs[off / 4];
 }
-static inline void op_wr(xhci_controller_t *controller, uint32_t off, uint32_t val) {
+
+static void op_wr(xhci_controller_t *controller, uint32_t off, uint32_t val)
+{
     controller->op_regs[off / 4] = val;
 }
 
-static inline void op_wr64(xhci_controller_t *controller, uint32_t off, uint64_t val) {
-    op_wr(controller, off + 4, (uint32_t)(val >> 32));
-    op_wr(controller, off, (uint32_t)val);
-}
-static inline uint32_t rt_rd(xhci_controller_t *controller, uint32_t off) {
+static uint32_t rt_rd(xhci_controller_t *controller, uint32_t off)
+{
     return controller->rt_regs[off / 4];
 }
-static inline void rt_wr(xhci_controller_t *controller, uint32_t off, uint32_t val) {
+
+static void rt_wr(xhci_controller_t *controller, uint32_t off, uint32_t val)
+{
     controller->rt_regs[off / 4] = val;
 }
 
-static inline void rt_wr64(xhci_controller_t *controller, uint32_t off, uint64_t val) {
-    rt_wr(controller, off + 4, (uint32_t)(val >> 32));
-    rt_wr(controller, off, (uint32_t)val);
-}
-static inline void db_wr(xhci_controller_t *controller, int slot, uint32_t val) {
+static void db_wr(xhci_controller_t *controller, int slot, uint32_t val)
+{
     controller->db_regs[slot] = val;
 }
 
-static inline uint32_t xhci_mfindex(xhci_controller_t *controller) { return controller->rt_regs ? rt_rd(controller, XHCI_RT_MFINDEX) : 0; }
+static void op_wr64(xhci_controller_t *controller, uint32_t off, uint64_t val)
+{
+    op_wr(controller, off, (uint32_t)val);
+    op_wr(controller, off + 4, (uint32_t)(val >> 32));
+}
 
-static inline uint32_t xhci_frame_now(xhci_controller_t *controller) { return (xhci_mfindex(controller) >> 3) & 0x7FF; }
-static inline uint32_t xhci_uframe_now(xhci_controller_t *controller) { return xhci_mfindex(controller) & 0x7; }
+static void rt_wr64(xhci_controller_t *controller, uint32_t off, uint64_t val)
+{
+    rt_wr(controller, off, (uint32_t)val);
+    rt_wr(controller, off + 4, (uint32_t)(val >> 32));
+}
+
+static uint32_t xhci_mfindex(xhci_controller_t *controller) { return controller->rt_regs ? rt_rd(controller, XHCI_RT_MFINDEX) : 0; }
+
+static uint32_t xhci_frame_now(xhci_controller_t *controller) { return (xhci_mfindex(controller) >> 3) & 0x7FF; }
+static uint32_t xhci_uframe_now(xhci_controller_t *controller) { return xhci_mfindex(controller) & 0x7; }
 
 uint32_t xhci_isoc_last_frames(uint8_t controller_id) {
     xhci_controller_t *controller = xhci_controller_get(controller_id);
@@ -277,6 +295,7 @@ int xhci_init(pci_device_t *dev) {
     controller->mmio = mmio;
     controller->mmio_phys = mmio_phys;
     controller->cap_regs = mmio;
+    
 
     uint32_t cap0 = cap_rd32(controller, XHCI_CAP_CAPLENGTH);
     controller->op_offset = cap0 & 0xFFu;
@@ -289,7 +308,8 @@ int xhci_init(pci_device_t *dev) {
 
     controller->num_ports = (hcs1 & HCSPARAMS1_MAX_PORTS) >> 24;
     controller->num_slots = hcs1 & HCSPARAMS1_MAX_SLOTS;
-    controller->max_scratchpads = (hcs2 >> HCSPARAMS2_SPB_SHIFT) & HCSPARAMS2_SPB_MASK;
+    controller->max_scratchpads =
+        (((hcs2 >> 16) & 0x1Fu) | (((hcs2 >> 21) & 0x1Fu) << 5));
     controller->has_64bit = (hcc1 & HCCPARAMS1_AC64) ? 1 : 0;
     int csz = (hcc1 & HCCPARAMS1_CSZ) ? 1 : 0;
     controller->context_size = csz ? 64 : 32;
@@ -366,6 +386,7 @@ int xhci_init(pci_device_t *dev) {
     }
 
     op_wr64(controller, XHCI_OP_DCBAAP, dcbaa_phys);
+    
 
     uint64_t cmd_ring_dma = xhci_dma_alloc(controller, PAGE_SIZE);
     if (cmd_ring_dma == 0) {
@@ -416,6 +437,27 @@ int xhci_init(pci_device_t *dev) {
     rt_wr64(controller, XHCI_RT_IR_ERDP(0), evt_ring_phys);
     rt_wr(controller, XHCI_RT_IR_IMAN(0), XHCI_IR_IMAN_IE);
     rt_wr(controller, XHCI_RT_IR_IMOD(0), 0);
+
+    kprintf("erst_phys=0x%016llx evt_ring_phys=0x%016llx\n",erst_phys, evt_ring_phys);
+
+    kprintf("[xhci-debug] DCBAAP=0x%016llx\n",
+            ((uint64_t)op_rd(controller, XHCI_OP_DCBAAP + 4) << 32) |
+            op_rd(controller, XHCI_OP_DCBAAP));
+
+    kprintf("[xhci-debug] CRCR=0x%016llx\n",
+            ((uint64_t)op_rd(controller, XHCI_OP_CRCR + 4) << 32) |
+            op_rd(controller, XHCI_OP_CRCR));
+
+    kprintf("[xhci-debug] ERSTSZ=%u\n",
+            rt_rd(controller, XHCI_RT_IR_ERSTSZ(0)));
+
+    kprintf("[xhci-debug] ERSTBA=0x%016llx\n",
+            ((uint64_t)rt_rd(controller, XHCI_RT_IR_ERSTBA(0) + 4) << 32) |
+            rt_rd(controller, XHCI_RT_IR_ERSTBA(0)));
+
+    kprintf("[xhci-debug] ERDP=0x%016llx\n",
+            ((uint64_t)rt_rd(controller, XHCI_RT_IR_ERDP(0) + 4) << 32) |
+            rt_rd(controller, XHCI_RT_IR_ERDP(0)));
 
     for (int i = 0; i < controller->num_ports; i++) {
         uint32_t ps = port_rd(controller, i);
@@ -673,10 +715,50 @@ static int xhci_poll_event_type(xhci_controller_t *controller, uint32_t want_typ
     return xhci_poll_event_timeout(controller, want_type, out, XHCI_EVENT_TIMEOUT_MS);
 }
 
+static int xhci_wait_command_event(xhci_controller_t *controller,
+                                   uint64_t command_phys,
+                                   struct xhci_trb *out,
+                                   uint32_t timeout_ms)
+{
+    uint32_t elapsed = 0;
+
+    for (;;) {
+        for (int i = 0; i < controller->ev_pending_count; ++i) {
+            struct xhci_trb *ev = &controller->ev_pending[i];
+            uint64_t pointer = (uint64_t)ev->param | ((uint64_t)ev->status << 32);
+            if (trb_type(ev) != XHCI_TRB_CMD_COMPLETION || pointer != command_phys)
+                continue;
+            if (out) *out = *ev;
+            for (int j = i + 1; j < controller->ev_pending_count; ++j)
+                controller->ev_pending[j - 1] = controller->ev_pending[j];
+            controller->ev_pending_count--;
+            return 0;
+        }
+
+        struct xhci_trb ev;
+        while (xhci_ev_dequeue(controller, &ev) == 0) {
+            uint64_t pointer = (uint64_t)ev.param | ((uint64_t)ev.status << 32);
+            if (trb_type(&ev) == XHCI_TRB_CMD_COMPLETION && pointer == command_phys) {
+                if (out) *out = ev;
+                return 0;
+            }
+            xhci_ev_park(controller, &ev);
+        }
+
+        if (elapsed >= timeout_ms)
+            return -1;
+        mdelay(1);
+        elapsed++;
+    }
+}
+
 static int xhci_cmd_submit(xhci_controller_t *controller, struct xhci_trb trb, struct xhci_trb *event_out) {
-    if (!controller->cmd_ring) return -1;
+    if (!controller || !controller->cmd_ring || !controller->db_regs)
+        return -1;
     int idx = controller->cmd_ring_idx;
     uint8_t cycle = controller->cmd_ring_cycle;
+    uint64_t command_phys = controller->cmd_ring_phys +
+                           (uint64_t)idx * sizeof(struct xhci_trb);
 
     volatile struct xhci_trb *slot = &controller->cmd_ring[idx];
     slot->param   = trb.param;
@@ -703,7 +785,8 @@ static int xhci_cmd_submit(xhci_controller_t *controller, struct xhci_trb trb, s
     db_wr(controller, 0, 0);
 
     struct xhci_trb ev;
-    if (xhci_poll_event_type(controller, XHCI_TRB_CMD_COMPLETION, &ev) != 0) {
+    if (xhci_wait_command_event(controller, command_phys, &ev,
+                                XHCI_EVENT_TIMEOUT_MS) != 0) {
 
         kprintf("[xhci] command timeout type=%u usbsts=0x%08x iman=0x%08x "
                 "erdp_idx=%d ccs=%d ev0={%08x,%08x,%08x,%08x}\n",
@@ -774,6 +857,7 @@ static int xhci_port_depth(int port) {
 }
 
 static int xhci_alloc_ep_ring(xhci_controller_t *controller, xhci_dev_t *xd, int ep_id) {
+    if (!controller || !xd || ep_id < 1 || ep_id >= 32) return -1;
     if (xd->ep_ring[ep_id]) return 0;
     uint64_t phys = xhci_dma_alloc(controller, PAGE_SIZE);
     if (!phys) return -1;
@@ -994,6 +1078,7 @@ static int xhci_configure_ep(xhci_controller_t *controller, xhci_dev_t *xd, uint
     return 0;
 }
 
+/*
 static int xhci_ring_enqueue(xhci_dev_t *xd, int ep_id, struct xhci_trb trb) {
     int idx = xd->ep_idx[ep_id];
     trb.flags |= (uint32_t)xd->ep_cycle[ep_id];
@@ -1009,6 +1094,76 @@ static int xhci_ring_enqueue(xhci_dev_t *xd, int ep_id, struct xhci_trb trb) {
         xd->ep_cycle[ep_id] ^= 1;
     }
     return 0;
+}*/
+
+static int xhci_ring_enqueue(xhci_dev_t *xd, int ep_id,
+                             struct xhci_trb trb)
+{
+    if (!xd || ep_id < 1 || ep_id >= 32 ||
+        !xd->ep_ring[ep_id])
+        return -1;
+
+    int idx = xd->ep_idx[ep_id];
+
+    if (idx < 0 || idx >= 255)
+        return -1;
+
+    uint32_t cycle = xd->ep_cycle[ep_id] & 1;
+
+    volatile struct xhci_trb *slot =
+        &xd->ep_ring[ep_id][idx];
+
+    slot->param = trb.param;
+    slot->status = trb.status;
+    slot->control = trb.control;
+
+    asm volatile("mfence" ::: "memory");
+
+    slot->flags = (trb.flags & ~XHCI_TRB_CYCLE) | cycle;
+
+    asm volatile("mfence" ::: "memory");
+
+    xd->ep_idx[ep_id]++;
+
+    if (xd->ep_idx[ep_id] == 255) {
+        volatile struct xhci_trb *link =
+            &xd->ep_ring[ep_id][255];
+
+        link->param = (uint32_t)xd->ep_ring_phys[ep_id];
+        link->status =
+            (uint32_t)(xd->ep_ring_phys[ep_id] >> 32);
+        link->control = 0;
+
+        asm volatile("mfence" ::: "memory");
+
+        link->flags =
+            (XHCI_TRB_LINK << XHCI_TRB_TYPE_SHIFT) |
+            XHCI_TRB_TC |
+            cycle;
+
+        asm volatile("mfence" ::: "memory");
+
+        xd->ep_idx[ep_id] = 0;
+        xd->ep_cycle[ep_id] ^= 1;
+    }
+
+    return 0;
+}
+
+static void xhci_ring_rollback(xhci_dev_t *xd, int ep_id,
+                               uint32_t first_idx, uint8_t first_cycle,
+                               uint32_t count)
+{
+    if (!xd || ep_id < 1 || ep_id >= 32 || !xd->ep_ring[ep_id])
+        return;
+
+    for (uint32_t i = 0; i < count && i < 254; ++i) {
+        uint32_t idx = (first_idx + i) % 255u;
+        memset(&xd->ep_ring[ep_id][idx], 0, sizeof(struct xhci_trb));
+    }
+
+    xd->ep_idx[ep_id] = (int)first_idx;
+    xd->ep_cycle[ep_id] = first_cycle;
 }
 
 static int xhci_recover_endpoint(xhci_controller_t *controller, xhci_dev_t *xd, int ep_id) {
@@ -1075,35 +1230,120 @@ static int xhci_wait_transfer_event(xhci_controller_t *controller, xhci_dev_t *x
     }
 }
 
-static int xhci_wait_transfer_cc(xhci_controller_t *controller, xhci_dev_t *xd, int ep_id, int silent,
-                                 uint32_t *residue_out, int *cc_out,
-                                 uint32_t timeout_ms) {
+static int xhci_wait_transfer_event_td(xhci_controller_t *controller,
+                                        xhci_dev_t *xd,
+                                        int ep_id,
+                                        uint32_t first_idx,
+                                        uint32_t trb_count,
+                                        uint32_t timeout_ms,
+                                        struct xhci_trb *out)
+{
+    if (!controller || !xd || !xd->ep_ring[ep_id] ||
+        trb_count == 0 || trb_count > 254)
+        return -1;
+
+    uint32_t elapsed = 0;
+    for (;;) {
+        for (int i = 0; i < controller->ev_pending_count; ++i) {
+            struct xhci_trb *ev = &controller->ev_pending[i];
+            if (trb_type(ev) != XHCI_TRB_TRANSFER_EVENT ||
+                (uint8_t)(ev->flags >> 24) != xd->slot_id ||
+                (int)((ev->flags >> 16) & 0x1F) != ep_id)
+                continue;
+
+            uint64_t pointer = (uint64_t)ev->param | ((uint64_t)ev->status << 32);
+            int match = 0;
+            for (uint32_t n = 0; n < trb_count; ++n) {
+                uint32_t idx = (first_idx + n) % 255u;
+                uint64_t expected = xd->ep_ring_phys[ep_id] +
+                                    (uint64_t)idx * sizeof(struct xhci_trb);
+                if (pointer == expected) {
+                    match = 1;
+                    break;
+                }
+            }
+            if (!match) continue;
+
+            if (out) *out = *ev;
+            for (int j = i + 1; j < controller->ev_pending_count; ++j)
+                controller->ev_pending[j - 1] = controller->ev_pending[j];
+            controller->ev_pending_count--;
+            return 0;
+        }
+
+        struct xhci_trb ev;
+        while (xhci_ev_dequeue(controller, &ev) == 0) {
+            if (trb_type(&ev) == XHCI_TRB_TRANSFER_EVENT &&
+                (uint8_t)(ev.flags >> 24) == xd->slot_id &&
+                (int)((ev.flags >> 16) & 0x1F) == ep_id) {
+                uint64_t pointer = (uint64_t)ev.param | ((uint64_t)ev.status << 32);
+                int match = 0;
+                for (uint32_t n = 0; n < trb_count; ++n) {
+                    uint32_t idx = (first_idx + n) % 255u;
+                    uint64_t expected = xd->ep_ring_phys[ep_id] +
+                                        (uint64_t)idx * sizeof(struct xhci_trb);
+                    if (pointer == expected) {
+                        match = 1;
+                        break;
+                    }
+                }
+                if (match) {
+                    if (out) *out = ev;
+                    return 0;
+                }
+            }
+            xhci_ev_park(controller, &ev);
+        }
+
+        if (elapsed >= timeout_ms)
+            return -1;
+        mdelay(1);
+        elapsed++;
+    }
+}
+
+static int xhci_wait_transfer_cc_td(xhci_controller_t *controller,
+                                    xhci_dev_t *xd,
+                                    int ep_id,
+                                    uint32_t first_idx,
+                                    uint32_t trb_count,
+                                    uint32_t *residue_out,
+                                    int *cc_out,
+                                    uint32_t timeout_ms)
+{
     if (residue_out) *residue_out = 0;
     if (cc_out) *cc_out = 0;
+
     db_wr(controller, xd->slot_id, (uint32_t)ep_id);
+
     struct xhci_trb ev;
-    if (xhci_wait_transfer_event(controller, xd, ep_id, timeout_ms, &ev) != 0) {
-        if (!silent) kprintf("[xhci] transfer timeout slot=%u ep=%d\n",
-                             xd->slot_id, ep_id);
+    if (xhci_wait_transfer_event_td(controller, xd, ep_id, first_idx,
+                                    trb_count, timeout_ms, &ev) != 0) {
+        kprintf("[xhci] transfer timeout slot=%u ep=%d first=%u count=%u\n",
+                xd->slot_id, ep_id, first_idx, trb_count);
         return -1;
     }
+
     uint32_t cc = trb_cc(&ev);
+    uint32_t residue = ev.control & 0x00FFFFFFu;
     if (cc_out) *cc_out = (int)cc;
+    if (residue_out) *residue_out = residue;
 
-    if (residue_out) *residue_out = ev.control & 0xFFFFFF;
-
-    if (cc == 1 || cc == 13) return 0;
+    if (cc == 1 || cc == 13)
+        return 0;
 
     if (cc == 6) {
-        if (!silent) kprintf("[xhci] endpoint stalled: slot=%u ep=%d\n",
-                             xd->slot_id, ep_id);
+        kprintf("[xhci] endpoint stalled: slot=%u ep=%d\n", xd->slot_id, ep_id);
         (void)xhci_recover_endpoint(controller, xd, ep_id);
         return -2;
     }
-    if (!silent) kprintf("[xhci] transfer event cc=%u slot=%u ep=%u\n",
-                         cc, ev.flags >> 24, (ev.flags >> 16) & 0x1F);
+
+    kprintf("[xhci] transfer event cc=%u slot=%u ep=%u pointer=%08x:%08x\n",
+            cc, ev.flags >> 24, (ev.flags >> 16) & 0x1F,
+            ev.status, ev.param);
     return -1;
 }
+
 
 int xhci_control_transfer(uint8_t controller_id, uint8_t dev_addr, int low_speed,
                           const void *setup, void *data,
@@ -1112,7 +1352,7 @@ int xhci_control_transfer(uint8_t controller_id, uint8_t dev_addr, int low_speed
     if (!controller) return -1;
 
     (void)low_speed; (void)max_packet0;
-    if (controller->op_regs == NULL || setup == NULL) return -1;
+    if (controller->op_regs == NULL || setup == NULL || (data_len && !data)) return -1;
     const uint8_t *sb = (const uint8_t *)setup;
 
     if (sb[1] == 5 ) return 0;
@@ -1141,7 +1381,14 @@ int xhci_control_transfer(uint8_t controller_id, uint8_t dev_addr, int low_speed
     uint32_t trt = data_len ? (data_in ? 3u : 2u) : 0u;
     trb.flags = (XHCI_TRB_SETUP_STAGE << XHCI_TRB_TYPE_SHIFT) |
                 (1u << 6) | (trt << 16);
-    xhci_ring_enqueue(xd, 1, trb);
+    uint32_t first_idx = (uint32_t)xd->ep_idx[1];
+    uint8_t first_cycle = xd->ep_cycle[1];
+    uint32_t td_count = 1;
+    if (xhci_ring_enqueue(xd, 1, trb) != 0) {
+        if (data_phys) xhci_dma_free(controller, data_phys);
+        xhci_dma_free(controller, setup_phys);
+        return -1;
+    }
 
     if (data_len) {
         memset(&trb, 0, sizeof(trb));
@@ -1151,18 +1398,30 @@ int xhci_control_transfer(uint8_t controller_id, uint8_t dev_addr, int low_speed
         trb.flags = (XHCI_TRB_DATA_STAGE << XHCI_TRB_TYPE_SHIFT) |
                     (1u << 2) |
                     (data_in ? (1u << 16) : 0);
-        xhci_ring_enqueue(xd, 1, trb);
+        if (xhci_ring_enqueue(xd, 1, trb) != 0) {
+            xhci_ring_rollback(xd, 1, first_idx, first_cycle, td_count);
+            xhci_dma_free(controller, data_phys);
+            xhci_dma_free(controller, setup_phys);
+            return -1;
+        }
+        td_count++;
     }
 
     memset(&trb, 0, sizeof(trb));
     trb.flags = (XHCI_TRB_STATUS_STAGE << XHCI_TRB_TYPE_SHIFT) | XHCI_TRB_IOC |
                 ((data_len == 0 || !data_in) ? (1u << 16) : 0);
-    xhci_ring_enqueue(xd, 1, trb);
+    if (xhci_ring_enqueue(xd, 1, trb) != 0) {
+        xhci_ring_rollback(xd, 1, first_idx, first_cycle, td_count);
+        if (data_phys) xhci_dma_free(controller, data_phys);
+        xhci_dma_free(controller, setup_phys);
+        return -1;
+    }
+    td_count++;
 
     uint32_t residue = 0;
     int cc_out = 0;
-    int ret = xhci_wait_transfer_cc(controller, xd, 1, 0, &residue, &cc_out,
-                                     XHCI_EVENT_TIMEOUT_MS);
+    int ret = xhci_wait_transfer_cc_td(controller, xd, 1, first_idx, td_count,
+                                       &residue, &cc_out, XHCI_EVENT_TIMEOUT_MS);
 
     if (cc_out != 13 || residue > (uint32_t)data_len) residue = 0;
 
@@ -1174,9 +1433,11 @@ int xhci_control_transfer(uint8_t controller_id, uint8_t dev_addr, int low_speed
             memcpy(data, xhci_dma_virt(controller, data_phys), (size_t)actual);
     }
 
-    if (data_phys)
-        xhci_dma_free(controller, data_phys);
-    xhci_dma_free(controller, setup_phys);
+    if (ret != -1 || cc_out != 0) {
+        if (data_phys)
+            xhci_dma_free(controller, data_phys);
+        xhci_dma_free(controller, setup_phys);
+    }
 
     if (ret == -2) return -2;
     return ret == 0 ? actual : -1;
@@ -1217,75 +1478,133 @@ int xhci_update_max_packet0(uint8_t controller_id, uint8_t dev_addr, uint16_t mp
     return 0;
 }
 
-#define XHCI_TRB_MAX_LEN  (64u * 1024u)
+#define XHCI_TRB_MAX_LEN  (4u * 1024u)
 
 int xhci_bulk_transfer(uint8_t controller_id, uint8_t dev_addr, uint8_t endpoint,
-                       void *data, uint32_t len, int in, uint16_t max_packet) {
+                       void *data, uint32_t len, int in, uint16_t max_packet)
+{
     xhci_controller_t *controller = xhci_controller_get(controller_id);
-    if (!controller) return -1;
+    if (!controller || !controller->op_regs || !data || !len || !max_packet)
+        return -1;
 
-    if (controller->op_regs == NULL || data == NULL || len == 0) return -1;
     xhci_dev_t *xd = find_xdev(controller, dev_addr);
-    if (!xd) return -1;
+    if (!xd)
+        return -1;
 
-    int ep_num = endpoint & 0x0F;
-    int ep_id  = ep_num * 2 + (in ? 1 : 0);
-    if (ep_id <= 1 || ep_id >= 32) return -1;
+    int ep_num = endpoint & 0x0Fu;
+    int ep_in = (endpoint & 0x80u) != 0;
+    int ep_id = ep_num * 2 + (ep_in ? 1 : 0);
 
-    if (!xd->ep_configured[ep_id]) {
-        if (xhci_configure_ep(controller, xd, endpoint, max_packet,
-                              in ? XHCI_EP_BULK_IN : XHCI_EP_BULK_OUT) != 0)
+    if (!ep_num || ep_id <= 1 || ep_id >= 32 || ep_in != (in != 0))
+        return -1;
+
+    int wanted_type = in ? XHCI_EP_BULK_IN : XHCI_EP_BULK_OUT;
+    if (xd->ep_configured[ep_id]) {
+        if (xd->ep_type[ep_id] != (uint8_t)wanted_type ||
+            xd->ep_max_packet[ep_id] != max_packet)
             return -1;
+    } else if (xhci_configure_ep(controller, xd, endpoint, max_packet,
+                                 wanted_type) != 0) {
+        return -1;
     }
-    uint32_t frames = (len + 0xFFF) / 0x1000;
-    uint64_t buf_phys = xhci_dma_alloc(controller, (size_t)frames * PAGE_SIZE);
-    if (!buf_phys) return -1;
 
-    if (!in) memcpy(xhci_dma_virt(controller, buf_phys), data, len);
-    else     memset(xhci_dma_virt(controller, buf_phys), 0, len);
+    uint64_t allocation_size =
+        ((uint64_t)len + PAGE_SIZE - 1u) & ~((uint64_t)PAGE_SIZE - 1u);
+    if (!allocation_size || allocation_size > 0xFFFFFFFFu)
+        return -1;
 
-    uint32_t remaining = len;
-    uint64_t cur = buf_phys;
-    while (remaining) {
-        uint32_t chunk = remaining > XHCI_TRB_MAX_LEN ? XHCI_TRB_MAX_LEN : remaining;
+    uint64_t buf_phys = xhci_dma_alloc(controller, (size_t)allocation_size);
+    if (!buf_phys)
+        return -1;
 
-        uint32_t to_boundary = 0x10000u - (uint32_t)(cur & 0xFFFFu);
-        if (chunk > to_boundary) chunk = to_boundary;
+    uint8_t *dma_buf = (uint8_t *)xhci_dma_virt(controller, buf_phys);
+    if (!dma_buf) {
+        xhci_dma_free(controller, buf_phys);
+        return -1;
+    }
 
-        int last = (remaining - chunk) == 0;
+    if (in)
+        memset(dma_buf, 0, len);
+    else
+        memcpy(dma_buf, data, len);
+
+    uint32_t offset = 0;
+    int total = 0;
+    int result = -1;
+
+    while (offset < len) {
+        uint32_t chunk = len - offset;
+        if (chunk > XHCI_TRB_MAX_LEN)
+            chunk = XHCI_TRB_MAX_LEN;
+
+        uint64_t phys = buf_phys + offset;
+        uint32_t boundary = XHCI_TRB_MAX_LEN -
+                            (uint32_t)(phys & (XHCI_TRB_MAX_LEN - 1u));
+        if (chunk > boundary)
+            chunk = boundary;
+
+        if (!chunk || chunk > XHCI_TRB_MAX_LEN)
+            break;
+
+        uint32_t first_idx = (uint32_t)xd->ep_idx[ep_id];
+
         struct xhci_trb trb;
         memset(&trb, 0, sizeof(trb));
-        trb.param   = (uint32_t)cur;
-        trb.status  = (uint32_t)(cur >> 32);
+        trb.param = (uint32_t)phys;
+        trb.status = (uint32_t)(phys >> 32);
         trb.control = chunk;
-        trb.flags   = (XHCI_TRB_NORMAL << XHCI_TRB_TYPE_SHIFT) |
-                      (1u << 2) |
-                      (last ? XHCI_TRB_IOC : (1u << 4));
-        xhci_ring_enqueue(xd, ep_id, trb);
+        trb.flags = (XHCI_TRB_NORMAL << XHCI_TRB_TYPE_SHIFT) |
+                    XHCI_TRB_IOC;
+        if (in)
+            trb.flags |= (1u << 2);
 
-        cur += chunk;
-        remaining -= chunk;
+        if (xhci_ring_enqueue(xd, ep_id, trb) != 0)
+            break;
+
+        uint32_t residue = 0;
+        int cc = 0;
+        int ret = xhci_wait_transfer_cc_td(controller, xd, ep_id,
+                                           first_idx, 1, &residue, &cc,
+                                           XHCI_BULK_DATA_TIMEOUT_MS);
+
+        if (ret != 0) {
+            result = (ret == -2) ? -2 : -1;
+            if (ret == -1 && cc == 0)
+                goto keep_dma_buffer;
+            goto release_dma_buffer;
+        }
+
+        if (residue > chunk) {
+            result = -1;
+            goto release_dma_buffer;
+        }
+
+        uint32_t transferred = chunk - residue;
+        if (in && transferred)
+            memcpy((uint8_t *)data + offset, dma_buf + offset, transferred);
+
+        total += (int)transferred;
+        offset += chunk;
+
+        if (cc == 13 || transferred < chunk) {
+            result = total;
+            goto release_dma_buffer;
+        }
+
+        if (transferred != chunk) {
+            result = -1;
+            goto release_dma_buffer;
+        }
     }
 
-    uint32_t residue = 0;
-    int cc = 0;
+    result = (offset == len) ? total : -1;
 
-    int ret = xhci_wait_transfer_cc(controller, xd, ep_id, 0, &residue, &cc,
-                                     XHCI_BULK_DATA_TIMEOUT_MS);
-
-    if (cc != 13 || residue > len) residue = 0;
-
-    int actual = 0;
-    if (ret == 0) {
-        actual = (int)len - (int)residue;
-        if (actual < 0) actual = 0;
-        if (in) memcpy(data, xhci_dma_virt(controller, buf_phys), (size_t)actual);
-    }
-
+release_dma_buffer:
     xhci_dma_free(controller, buf_phys);
+    return result;
 
-    if (ret == -2) return -2;
-    return ret == 0 ? actual : -1;
+keep_dma_buffer:
+    return result;
 }
 
 int xhci_interrupt_transfer(uint8_t controller_id, uint8_t dev_addr, uint8_t endpoint,
@@ -1301,23 +1620,30 @@ int xhci_interrupt_transfer(uint8_t controller_id, uint8_t dev_addr, uint8_t end
     xhci_dev_t *xd = find_xdev(controller, dev_addr);
     if (!xd) return -1;
 
+    int xdev_index = (int)(xd - controller->xdevs);
+    if (xdev_index < 0 || xdev_index >= XHCI_MAX_DEVS)
+        return -1;
+
     int ep_num = endpoint & 0x0F;
     int ep_id  = ep_num * 2 + 1;
     if (ep_id <= 1 || ep_id >= 32) return -1;
 
-    if (!xd->ep_configured[ep_id]) {
-        if (xhci_configure_ep(controller, xd, endpoint, max_packet ? max_packet : len,
-                              XHCI_EP_INTR_IN) != 0)
+    if (xd->ep_configured[ep_id]) {
+        if (xd->ep_type[ep_id] != XHCI_EP_INTR_IN)
             return -1;
+    } else if (xhci_configure_ep(controller, xd, endpoint, max_packet ? max_packet : len,
+                                 XHCI_EP_INTR_IN) != 0) {
+        return -1;
     }
 
     if (!xd->ep_buf_phys[ep_id]) {
         uint64_t phys = xhci_dma_alloc(controller, PAGE_SIZE);
         if (!phys) return -1;
         xd->ep_buf_phys[ep_id] = phys;
-        memset(xhci_dma_virt(controller, phys), 0, 4096);
+        memset(xhci_dma_virt(controller, phys), 0, PAGE_SIZE);
     }
-    if (len > 4096) len = 4096;
+    if (len > XHCI_TRB_MAX_LEN) len = XHCI_TRB_MAX_LEN;
+    if (len > PAGE_SIZE) len = PAGE_SIZE;
 
     if (!xd->ep_armed[ep_id]) {
         memset(xhci_dma_virt(controller, xd->ep_buf_phys[ep_id]), 0, len);
@@ -1329,7 +1655,11 @@ int xhci_interrupt_transfer(uint8_t controller_id, uint8_t dev_addr, uint8_t end
         trb.flags   = (XHCI_TRB_NORMAL << XHCI_TRB_TYPE_SHIFT) |
                       (1u << 2) |
                       XHCI_TRB_IOC;
-        xhci_ring_enqueue(xd, ep_id, trb);
+        uint32_t ring_idx = (uint32_t)xd->ep_idx[ep_id];
+        if (xhci_ring_enqueue(xd, ep_id, trb) != 0)
+            return -1;
+        xhci_intr_trb_phys[controller_id][xdev_index][ep_id] =
+            xd->ep_ring_phys[ep_id] + (uint64_t)ring_idx * sizeof(struct xhci_trb);
         xd->ep_armed[ep_id] = 1;
         xd->ep_armed_len[ep_id] = len;
         db_wr(controller, xd->slot_id, (uint32_t)ep_id);
@@ -1344,6 +1674,8 @@ int xhci_interrupt_transfer(uint8_t controller_id, uint8_t dev_addr, uint8_t end
         if (trb_type(c) != XHCI_TRB_TRANSFER_EVENT) continue;
         if ((uint8_t)(c->flags >> 24) != xd->slot_id) continue;
         if ((int)((c->flags >> 16) & 0x1F) != ep_id) continue;
+        uint64_t event_trb = (uint64_t)c->param | ((uint64_t)c->status << 32);
+        if (event_trb != xhci_intr_trb_phys[controller_id][xdev_index][ep_id]) continue;
         ev = *c;
         for (int j = i + 1; j < controller->ev_pending_count; j++) controller->ev_pending[j - 1] = controller->ev_pending[j];
         controller->ev_pending_count--;
@@ -1354,9 +1686,11 @@ int xhci_interrupt_transfer(uint8_t controller_id, uint8_t dev_addr, uint8_t end
     if (!got) {
         struct xhci_trb tmp;
         while (xhci_ev_dequeue(controller, &tmp) == 0) {
+            uint64_t event_trb = (uint64_t)tmp.param | ((uint64_t)tmp.status << 32);
             if (trb_type(&tmp) == XHCI_TRB_TRANSFER_EVENT &&
                 (uint8_t)(tmp.flags >> 24) == xd->slot_id &&
-                (int)((tmp.flags >> 16) & 0x1F) == ep_id) {
+                (int)((tmp.flags >> 16) & 0x1F) == ep_id &&
+                event_trb == xhci_intr_trb_phys[controller_id][xdev_index][ep_id]) {
                 ev = tmp;
                 got = 1;
                 break;
@@ -1367,6 +1701,7 @@ int xhci_interrupt_transfer(uint8_t controller_id, uint8_t dev_addr, uint8_t end
     if (!got) return 0;
 
     xd->ep_armed[ep_id] = 0;
+    xhci_intr_trb_phys[controller_id][xdev_index][ep_id] = 0;
     uint32_t cc = trb_cc(&ev);
     uint16_t armed = xd->ep_armed_len[ep_id];
 
@@ -1378,7 +1713,7 @@ int xhci_interrupt_transfer(uint8_t controller_id, uint8_t dev_addr, uint8_t end
     }
     if (cc != 1 && cc != 13) return -1;
 
-    uint32_t residue = ev.control & 0xFFFFFF;
+    uint32_t residue = ev.control & 0x00FFFFFFu;
     if (cc != 13 || residue > armed) residue = 0;
     int actual = (int)armed - (int)residue;
     if (actual < 0) actual = 0;
@@ -1488,9 +1823,9 @@ int xhci_stop_endpoint(uint8_t controller_id, uint8_t slot_id, uint8_t ep_id) {
         return -1;
 
     struct xhci_trb cmd = {0};
-    cmd.control = (XHCI_TRB_CMD_STOP_ENDPOINT << XHCI_TRB_TYPE_SHIFT) |
-                  ((uint32_t)ep_id << 16) |
-                  ((uint32_t)slot_id << 24);
+    cmd.flags = (XHCI_TRB_CMD_STOP_ENDPOINT << XHCI_TRB_TYPE_SHIFT) |
+                ((uint32_t)ep_id << 16) |
+                ((uint32_t)slot_id << 24);
 
     return xhci_cmd_submit(controller, cmd, NULL);
 }
@@ -1557,7 +1892,10 @@ int xhci_isoc_stream(uint8_t controller_id, uint8_t dev_addr, uint8_t endpoint, 
                     (1u << 2) |
                     ((plen & 0x1FFFF)) |
                     XHCI_TRB_IOC;
-        xhci_ring_enqueue(xd, ep_id, trb);
+        if (xhci_ring_enqueue(xd, ep_id, trb) != 0) {
+            xhci_dma_free(controller, buf_phys);
+            return -1;
+        }
         controller->isoc_pkts_submitted++;
     }
 

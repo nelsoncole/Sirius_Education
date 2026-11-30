@@ -75,6 +75,7 @@ C_OBJ := \
 	$(BUILD_DIR)/shm.o \
 	$(BUILD_DIR)/brk.o \
 	$(BUILD_DIR)/acpi.o \
+	$(BUILD_DIR)/acpi_aml.o \
 	$(BUILD_DIR)/timer.o \
 	$(BUILD_DIR)/lapic.o \
 	$(BUILD_DIR)/ioapic.o \
@@ -364,6 +365,9 @@ $(BUILD_DIR)/brk.o: $(KERNEL_DIR)/mm/brk.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/acpi.o: $(ARCH_DIR)/x86_64/kapi/acpi.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/acpi_aml.o: $(ARCH_DIR)/x86_64/kapi/acpi_aml.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/timer.o: $(ARCH_DIR)/x86_64/kapi/timer.c | $(BUILD_DIR)

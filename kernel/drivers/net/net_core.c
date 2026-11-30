@@ -83,7 +83,6 @@ void kmod_net_init(const char* root) {
         {
             kprintf("Unknown ethernet device\n");
             kprintf("Vendor ID: %x, Device ID: %x\n", current->vendor_id, current->device_id);
-            for(;;);
         }
     }
 }
